@@ -15,6 +15,17 @@ export interface Edit {
   replacement: string;
 }
 
+const SAFE_TOKEN = /^[A-Za-z0-9_./:=+-]+$/;
+
+function parseStaticTemplateCommand(first: ts.TemplateExpression): { file: string; args: string[]; input: ts.Expression } | undefined {
+  if (first.templateSpans.length !== 1 || first.templateSpans[0].literal.text !== '') return undefined;
+  const head = first.head.text;
+  if (!head.endsWith(' ')) return undefined;
+  const parts = head.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length || !parts.every(token => SAFE_TOKEN.test(token))) return undefined;
+  return { file: parts[0], args: parts.slice(1), input: first.templateSpans[0].expression };
+}
+
 export function applyEdits(input: string, edits: readonly Edit[]): string {
   let result = input;
   let boundary = input.length;
@@ -88,12 +99,12 @@ export function synthesize(input: string, finding: Finding, options: RepairOptio
     const call = target;
     const [first, ...rest] = call.arguments;
     const update = (...args: ts.Expression[]) => f.updateCallExpression(call, call.expression, call.typeArguments, args);
-    if (finding.ruleId === 'PF002' && options.baseDirectory !== undefined) {
+    if ((finding.ruleId === 'PF002' || finding.ruleId === 'PF010') && options.baseDirectory !== undefined) {
       helper = 'safePath';
       module = options.guardsModule;
       make = alias => update(f.createCallExpression(alias, undefined, [f.createStringLiteral(options.baseDirectory!), first]), ...rest);
     } else if (options.allowedHosts?.length &&
-      ((finding.ruleId === 'PF003' && !rest.length) || (finding.ruleId === 'PF008' && rest.length <= 1))) {
+      ((finding.ruleId === 'PF003' && !rest.length) || ((finding.ruleId === 'PF008' || finding.ruleId === 'PF011') && rest.length <= 1))) {
       helper = 'safeUrl';
       module = options.guardsModule;
       make = alias => update(f.createCallExpression(alias, undefined,
@@ -102,22 +113,36 @@ export function synthesize(input: string, finding: Finding, options: RepairOptio
           ...(rest.length ? [f.createSpreadAssignment(rest[0])] : []),
           f.createPropertyAssignment('redirect', f.createStringLiteral('error')),
         ]));
-    } else if (finding.ruleId === 'PF001' && options.executable && rest.length <= 1 &&
+    } else if ((finding.ruleId === 'PF001' || finding.ruleId === 'PF009') && rest.length <= 1 &&
                (!rest.length || ts.isArrowFunction(rest[0]) || ts.isFunctionExpression(rest[0]))) {
-      const { file, args } = options.executable;
-      const sync = finding.sink.message.endsWith('.execSync');
+      const sync = finding.sink.message.endsWith('.execSync') || /\bexecSync\b/.test(call.expression.getText(source));
       if (sync && rest.length) return [];
-      let input = first;
-      if (ts.isTemplateExpression(first)) {
-        if (first.templateSpans.length !== 1 || first.head.text !== file + ' ' || first.templateSpans[0].literal.text !== '') return [];
-        input = first.templateSpans[0].expression;
+      let file: string;
+      let args: readonly string[];
+      let dataArg: ts.Expression = first;
+      if (options.executable) {
+        ({ file, args } = options.executable);
+        if (ts.isTemplateExpression(first)) {
+          const fullPrefix = [file, ...args].join(' ') + ' ';
+          if (first.templateSpans.length !== 1 || first.templateSpans[0].literal.text !== '' ||
+              (first.head.text !== file + ' ' && first.head.text !== fullPrefix)) return [];
+          dataArg = first.templateSpans[0].expression;
+        }
+      } else if (finding.ruleId === 'PF009' && ts.isTemplateExpression(first)) {
+        const parsed = parseStaticTemplateCommand(first);
+        if (!parsed) return [];
+        file = parsed.file;
+        args = parsed.args;
+        dataArg = parsed.input;
+      } else {
+        return [];
       }
       helper = sync ? 'execFileSync' : 'execFile';
       module = 'node:child_process';
       const fixed = [...args, '--'].map(arg => f.createStringLiteral(arg));
       make = callee => f.createCallExpression(callee, undefined, [
         f.createStringLiteral(file),
-        f.createArrayLiteralExpression([...fixed, input]),
+        f.createArrayLiteralExpression([...fixed, dataArg]),
         f.createObjectLiteralExpression([f.createPropertyAssignment('shell', f.createFalse())]),
         ...rest,
       ]);

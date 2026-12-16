@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { relative, resolve } from 'node:path';
-import type { Finding, Site } from '../model.js';
+import { severityOf, type Finding, type Severity, type Site } from '../model.js';
 
 export interface Ranker {
   id: string;
@@ -22,6 +22,12 @@ export function ablation(findings: readonly Finding[], candidate: Ranker) {
   return [deterministicStatic, candidate].map(ranker => ({ ranker: ranker.id, findings: rank(findings, ranker) }));
 }
 
+function sarifLevel(severity: Severity): 'error' | 'warning' | 'note' {
+  if (severity === 'critical' || severity === 'high') return 'error';
+  if (severity === 'medium') return 'warning';
+  return 'note';
+}
+
 export function sarif(findings: readonly Finding[], root = process.cwd(), ranker = deterministicStatic) {
   const location = (point: Site) => ({
     physicalLocation: {
@@ -30,23 +36,33 @@ export function sarif(findings: readonly Finding[], root = process.cwd(), ranker
     },
     message: { text: point.message },
   });
-  const rules = [...new Set(findings.map(finding => finding.ruleId))].sort().map(id => ({ id }));
+  const rules = [...new Set(findings.map(finding => finding.ruleId))].sort().map(id => {
+    const severity = severityOf(id);
+    return {
+      id,
+      defaultConfiguration: { level: sarifLevel(severity) },
+      properties: { severity },
+    };
+  });
   return {
     $schema: 'https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0-rtm.5.json',
     version: '2.1.0',
     runs: [{
       tool: { driver: { name: 'PatchForge', rules } },
-      results: rank(findings, ranker).map(finding => ({
-        ruleId: finding.ruleId, ruleIndex: rules.findIndex(rule => rule.id === finding.ruleId),
-        level: 'warning', message: { text: finding.sink.message }, locations: [location(finding.sink)],
-        partialFingerprints: {
-          'primaryLocationLineHash/v1': createHash('sha256')
-            .update(JSON.stringify([finding.ruleId, finding.sink.message, finding.fingerprintContext]))
-            .digest('hex'),
-        },
-        codeFlows: [{ threadFlows: [{ locations: [...finding.trace, finding.sink].map(point => ({ location: location(point) })) }] }],
-        properties: { confidence: finding.confidence, ranker: ranker.id },
-      })),
+      results: rank(findings, ranker).map(finding => {
+        const severity = severityOf(finding.ruleId);
+        return {
+          ruleId: finding.ruleId, ruleIndex: rules.findIndex(rule => rule.id === finding.ruleId),
+          level: sarifLevel(severity), message: { text: finding.sink.message }, locations: [location(finding.sink)],
+          partialFingerprints: {
+            'primaryLocationLineHash/v1': createHash('sha256')
+              .update(JSON.stringify([finding.ruleId, finding.sink.message, finding.fingerprintContext]))
+              .digest('hex'),
+          },
+          codeFlows: [{ threadFlows: [{ locations: [...finding.trace, finding.sink].map(point => ({ location: location(point) })) }] }],
+          properties: { confidence: finding.confidence, ranker: ranker.id, severity },
+        };
+      }),
     }],
   };
 }

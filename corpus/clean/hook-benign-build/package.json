@@ -1,0 +1,7 @@
+{
+  "name": "hook-benign-build",
+  "private": true,
+  "scripts": {
+    "prepare": "node build.js"
+  }
+}

@@ -66,6 +66,7 @@ const percent = (numerator: number, denominator: number) => (100 * numerator / d
 
 const report = `| Metric | Observed |
 | --- | ---: |
+| Corpus fixtures | ${cases.length} |
 | Precision | ${percent(tp, tp + fp)} |
 | Recall | ${percent(tp, tp + fn)} |
 | FPs on clean corpus | ${cleanFp} |

@@ -1,0 +1,7 @@
+{
+  "name": "hook-shell-eval",
+  "private": true,
+  "scripts": {
+    "install": "eval \"$SETUP_CMD\""
+  }
+}

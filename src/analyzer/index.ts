@@ -1,6 +1,7 @@
 import ts from 'typescript';
 import { isAbsolute, resolve, sep } from 'node:path';
 import { isServerAction, validatedParameters, validationType } from './actions.js';
+import { detectMcpRegistration, isMcpSource } from './mcp.js';
 import { Finding, Site, readRules, site, structuralContext } from '../model.js';
 
 interface Rules {
@@ -55,6 +56,15 @@ const hop = (value: Value, node: ts.Node, message: string): Value =>
     fields: value.fields && new Map([...value.fields].map(([key, field]) => [key, hop(field, node, message)])),
     fulfilled: value.fulfilled && hop(value.fulfilled, node, message) });
 
+function isGuardHelper(calleeName: string | undefined, fn: ts.FunctionLikeDeclaration | undefined, helper: 'safePath' | 'safeUrl'): boolean {
+  if (calleeName && (calleeName === helper || calleeName.endsWith('.' + helper))) return true;
+  if (fn && ts.isFunctionDeclaration(fn) && fn.name?.text === helper) {
+    const file = fn.getSourceFile().fileName;
+    if (/(?:^|[/\\])guards\.[cm]?[jt]s$/.test(file)) return true;
+  }
+  return false;
+}
+
 export function analyze(files: string[], options: ts.CompilerOptions = {}): Finding[] {
   const rules = readRules<Rules>('taint-ts.yaml');
   const compilerOptions: ts.CompilerOptions = {
@@ -94,7 +104,10 @@ export function analyze(files: string[], options: ts.CompilerOptions = {}): Find
 
   function report(ruleId: string, node: ts.Node, value: Value, message: string) {
     const sink = site(node, message);
-    const trace = value.traces.find(trace => ruleId === 'PF008' && trace[0]?.message === 'Server Action input') ?? value.traces[0] ?? [];
+    const trace =
+      value.traces.find(trace => ruleId === 'PF008' && trace[0]?.message === 'Server Action input') ??
+      value.traces.find(trace => (ruleId === 'PF009' || ruleId === 'PF010' || ruleId === 'PF011') && isMcpSource(trace[0]?.message)) ??
+      value.traces[0] ?? [];
     const key = JSON.stringify([ruleId, sink.file, sink.start]);
     if (!findings.has(key)) findings.set(key, { ruleId, sink, trace, fingerprintContext: structuralContext(node), confidence: trace.length ? 0.95 : 0.65 });
   }
@@ -284,9 +297,15 @@ export function analyze(files: string[], options: ts.CompilerOptions = {}): Find
         if (initializingModules) moduleEmitters.add(emitter);
         return { ...empty, emitter };
       }
+      if (constructor.name && /@modelcontextprotocol\/sdk|McpServer/i.test(constructor.name)) {
+        return { ...empty, name: constructor.name };
+      }
       return empty;
     }
     if (ts.isCallExpression(node)) {
+      const receiverValue = ts.isPropertyAccessExpression(node.expression)
+        ? expression(node.expression.expression, state)
+        : undefined;
       const callee = expression(node.expression, state);
       const args = node.arguments.map(argument => expression(argument, state));
       if (callee.name === 'require' || node.expression.kind === ts.SyntaxKind.ImportKeyword) {
@@ -301,17 +320,54 @@ export function analyze(files: string[], options: ts.CompilerOptions = {}): Find
           return { ...empty, name: moduleName(module) };
         }
       }
+      if (isGuardHelper(callee.name, callee.fn, 'safePath') && node.arguments.length >= 2 &&
+          args[0]?.literal !== undefined && isAbsolute(args[0].literal)) {
+        return empty;
+      }
+      if (isGuardHelper(callee.name, callee.fn, 'safeUrl') && node.arguments.length >= 2 &&
+          ts.isArrayLiteralExpression(node.arguments[1]) && node.arguments[1].elements.length > 0 &&
+          node.arguments[1].elements.every(ts.isStringLiteralLike)) {
+        return empty;
+      }
+      const mcp = detectMcpRegistration(node, receiverValue?.name);
+      if (mcp && args[mcp.callbackIndex]?.fn) {
+        const callback = args[mcp.callbackIndex];
+        const fn = callback.fn!;
+        const callbackArgs = fn.parameters.map((parameter, index) => {
+          if (mcp.taintedParams.includes(index)) {
+            return { traces: [[site(parameter, mcp.sourceLabel)]] };
+          }
+          return ts.isIdentifier(parameter.name) ? { ...empty, name: parameter.name.text } : empty;
+        });
+        invoke(callback, callbackArgs, node, state);
+        return empty;
+      }
       for (const [id, sink] of Object.entries(rules.sinks)) {
         const value = args[sink.argument];
         if (callee.name && sink.names.includes(callee.name) && value?.traces.length) {
           const actionUrl = id === 'PF003' && value.traces.some(trace =>
             trace[0]?.message === 'Server Action input');
-          report(actionUrl ? 'PF008' : id, node, value,
-            actionUrl ? 'Server Action URL requires an outbound allowlist' : 'Tainted argument to ' + callee.name);
+          const mcpTainted = value.traces.some(trace => isMcpSource(trace[0]?.message));
+          if (actionUrl) {
+            report('PF008', node, value, 'Server Action URL requires an outbound allowlist');
+          } else if (mcpTainted && id === 'PF001') {
+            report('PF009', node, value, 'MCP tool handler command injection via ' + callee.name);
+          } else if (mcpTainted && id === 'PF002') {
+            report('PF010', node, value, 'MCP handler path traversal via ' + callee.name);
+          } else if (mcpTainted && id === 'PF003') {
+            report('PF011', node, value, 'MCP tool handler unvalidated outbound fetch');
+          } else {
+            report(id, node, value, 'Tainted argument to ' + callee.name);
+          }
         }
       }
-      if (callee.name === rules.guards.path[0] && node.arguments.length === 2) {
-        return { ...merge(...args), base: args[0] };
+      if (callee.name === rules.guards.path[0]) {
+        if (node.arguments.length === 1 && args[0]?.literal !== undefined && isAbsolute(args[0].literal)) {
+          return { ...empty, literal: args[0].literal };
+        }
+        if (node.arguments.length === 2) {
+          return { ...merge(...args), base: args[0] };
+        }
       }
       if (callee.name === 'Promise.resolve') return { ...empty, fulfilled: fulfilled(args[0] ?? empty) };
       if (callee.name === 'Promise.all' && args[0]) {

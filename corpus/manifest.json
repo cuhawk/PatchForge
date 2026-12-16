@@ -620,5 +620,163 @@
     "path": "corpus/clean/actions-private-helper/main.ts",
     "expected": [],
     "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/mcp-tool-exec/main.ts",
+    "expected": [
+      "PF009"
+    ],
+    "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/mcp-tool-exec-handler/main.ts",
+    "expected": [
+      "PF009"
+    ],
+    "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/mcp-resource-path/main.ts",
+    "expected": [
+      "PF010"
+    ],
+    "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/mcp-tool-path/main.ts",
+    "expected": [
+      "PF010"
+    ],
+    "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/mcp-tool-ssrf/main.ts",
+    "expected": [
+      "PF011"
+    ],
+    "audit": false
+  },
+  {
+    "group": "clean",
+    "path": "corpus/clean/mcp-tool-exec-guarded/main.ts",
+    "expected": [],
+    "audit": false
+  },
+  {
+    "group": "clean",
+    "path": "corpus/clean/mcp-resource-path-guarded/main.ts",
+    "expected": [],
+    "audit": false
+  },
+  {
+    "group": "clean",
+    "path": "corpus/clean/mcp-tool-ssrf-guarded/main.ts",
+    "expected": [],
+    "audit": false
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/hook-curl-pipe/package.json",
+    "expected": [
+      "PF101"
+    ],
+    "audit": true
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/hook-eval-fetch/package.json",
+    "expected": [
+      "PF105"
+    ],
+    "audit": true
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/hook-shell-eval/package.json",
+    "expected": [
+      "PF105"
+    ],
+    "audit": true
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/lock-git-http/pnpm-lock.yaml",
+    "expected": [
+      "PF205"
+    ],
+    "audit": false,
+    "lockPolicy": {
+      "internalScopes": {
+        "@company": [
+          "packages.example.test"
+        ]
+      },
+      "reviewedLifecycle": [
+        "reviewed@1.0.0"
+      ]
+    }
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/lock-http-tarball/package-lock.json",
+    "expected": [
+      "PF205"
+    ],
+    "audit": false,
+    "lockPolicy": {
+      "internalScopes": {
+        "@company": [
+          "packages.example.test"
+        ]
+      },
+      "reviewedLifecycle": [
+        "reviewed@1.0.0"
+      ]
+    }
+  },
+  {
+    "group": "positive",
+    "path": "corpus/positive/lock-dangerous-script/package-lock.json",
+    "expected": [
+      "PF206"
+    ],
+    "audit": false,
+    "lockPolicy": {
+      "internalScopes": {
+        "@company": [
+          "packages.example.test"
+        ]
+      },
+      "reviewedLifecycle": [
+        "reviewed@1.0.0"
+      ]
+    }
+  },
+  {
+    "group": "clean",
+    "path": "corpus/clean/hook-benign-build/package.json",
+    "expected": [],
+    "audit": true
+  },
+  {
+    "group": "clean",
+    "path": "corpus/clean/lock-https-tarball/package-lock.json",
+    "expected": [],
+    "audit": false,
+    "lockPolicy": {
+      "internalScopes": {
+        "@company": [
+          "packages.example.test"
+        ]
+      },
+      "reviewedLifecycle": [
+        "reviewed@1.0.0"
+      ]
+    }
   }
 ]

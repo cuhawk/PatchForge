@@ -6,6 +6,11 @@ import { readRules, site, structuralContext, type Finding } from '../model.js';
 interface HookRules { hooks: string[]; rules: Record<string, string> }
 
 const shellTokens = /"[^"]*"|'[^']*'|&&|\|\||[;|]|[^\s;|&]+/g;
+const NETWORK_JS_CALLS = new Set([
+  'fetch', 'globalThis.fetch', 'https.get', 'http.get', 'https.request', 'http.request',
+  'axios.get', 'axios.post', 'axios.request', 'net.connect', 'dns.lookup',
+]);
+const EVAL_JS_CALLS = new Set(['eval', 'Function', 'globalThis.eval', 'globalThis.Function']);
 
 export function auditInstallHooks(packageFile: string): Finding[] {
   const rules = readRules<HookRules>('install-hooks.yaml');
@@ -13,17 +18,21 @@ export function auditInstallHooks(packageFile: string): Finding[] {
   const text = readFileSync(manifest, 'utf8');
   const source = ts.createSourceFile(manifest, text, ts.ScriptTarget.JSON, true, ts.ScriptKind.JSON);
   const data = JSON.parse(text) as { scripts?: Record<string, unknown> };
+  const pathRoot = dirname(manifest);
   const findings = new Map<string, Finding>();
   const visited = new Set<string>();
-  const pathRoot = dirname(manifest);
 
   function report(ruleId: string, node: ts.Node) {
-    const sink = site(node, rules.rules[ruleId]);
-    findings.set(JSON.stringify([ruleId, sink.file, sink.start]), { ruleId, sink, trace: [], fingerprintContext: structuralContext(node), confidence: 0.8 });
+    const location = site(node, rules.rules[ruleId]);
+    const key = JSON.stringify([ruleId, location.file, location.start]);
+    if (!findings.has(key)) findings.set(key, { ruleId, sink: location, trace: [], fingerprintContext: structuralContext(node), confidence: 0.9 });
   }
 
   function inspectScript(file: ts.SourceFile) {
     const marks = new Map<string, Set<string>>();
+    const networkNodes: ts.Node[] = [];
+    let reportedDownloadExec = false;
+
     function evaluate(node: ts.Node): Set<string> {
       const flags = new Set<string>();
       ts.forEachChild(node, child => evaluate(child).forEach(flag => flags.add(flag)));
@@ -44,12 +53,21 @@ export function auditInstallHooks(packageFile: string): Finding[] {
             specifier.text.startsWith('.')) {
           reference(resolve(dirname(file.fileName), specifier.text), node);
         }
-        if (['fetch', 'https.get', 'http.get', 'axios.get'].includes(name)) flags.add('network');
+        if (NETWORK_JS_CALLS.has(name)) {
+          flags.add('network');
+          networkNodes.push(node);
+        }
         if (name === 'atob' || (name === 'Buffer.from' && node.arguments?.[1] &&
           ts.isStringLiteralLike(node.arguments[1]) && node.arguments[1].text === 'base64')) flags.add('decode');
-        if (['eval', 'Function', 'globalThis.eval', 'globalThis.Function'].includes(name)) {
-          if (flags.has('network')) report('PF101', node);
-          if (flags.has('decode')) report('PF102', node);
+        if (EVAL_JS_CALLS.has(name)) {
+          if (flags.has('network')) {
+            reportedDownloadExec = true;
+            report('PF101', node);
+          } else if (flags.has('decode')) {
+            report('PF102', node);
+          } else {
+            report('PF105', node);
+          }
         }
         if (['console.log', 'console.dir', 'console.error', 'process.stdout.write'].includes(name) && flags.has('env')) {
           report('PF103', node);
@@ -58,6 +76,9 @@ export function auditInstallHooks(packageFile: string): Finding[] {
       return flags;
     }
     evaluate(file);
+    if (!reportedDownloadExec) {
+      for (const netNode of networkNodes) report('PF105', netNode);
+    }
   }
 
   function reference(path: string, node: ts.Node) {
@@ -102,12 +123,28 @@ export function auditInstallHooks(packageFile: string): Finding[] {
         segments.push([]);
       } else segments.at(-1)!.push(token);
     }
+    let firedPF101 = false;
     if (operators.some((operator, i) => operator === '|' &&
-        ['curl', 'wget'].includes(segments[i][0]) && ['sh', 'bash', 'node'].includes(segments[i + 1][0]))) {
+        ['curl', 'wget'].includes(segments[i][0]) && ['sh', 'bash', 'zsh', 'node'].includes(segments[i + 1][0]))) {
+      firedPF101 = true;
+      report('PF101', node);
+    }
+    if (!firedPF101 && /\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b/i.test(command)) {
+      firedPF101 = true;
       report('PF101', node);
     }
     for (const [bin, first, second] of segments) {
       if (bin === 'printenv' || (bin === 'env' && !first)) report('PF103', node);
+      if (bin === 'eval') report('PF105', node);
+      if (!firedPF101 && ['curl', 'wget', 'nc', 'ncat'].includes(bin)) report('PF105', node);
+      if ((bin === 'sh' || bin === 'bash') && first === '-c' && second) {
+        if (/\b(?:curl|wget)\b.*\|\s*(?:sh|bash|node)\b/i.test(second)) {
+          firedPF101 = true;
+          report('PF101', node);
+        } else if (/\b(?:eval|curl|wget)\b/i.test(second)) {
+          report('PF105', node);
+        }
+      }
       if (bin === 'npm' && ['run', 'run-script'].includes(first) && second) hook(second);
       if (bin === 'node') {
         if (['-e', '--eval'].includes(first) && second) {

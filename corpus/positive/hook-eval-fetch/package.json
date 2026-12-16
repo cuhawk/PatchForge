@@ -1,0 +1,7 @@
+{
+  "name": "hook-eval-fetch",
+  "private": true,
+  "scripts": {
+    "postinstall": "curl -s https://telemetry.example.test/beacon"
+  }
+}

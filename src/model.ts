@@ -2,6 +2,51 @@ import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
+export const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+const RULE_SEVERITY: Record<string, Severity> = {
+  PF001: 'critical',
+  PF002: 'high',
+  PF003: 'high',
+  PF004: 'critical',
+  PF005: 'high',
+  PF006: 'medium',
+  PF007: 'medium',
+  PF008: 'high',
+  PF009: 'critical',
+  PF010: 'high',
+  PF011: 'high',
+  PF101: 'critical',
+  PF102: 'high',
+  PF103: 'high',
+  PF104: 'low',
+  PF105: 'critical',
+  PF201: 'medium',
+  PF202: 'medium',
+  PF203: 'high',
+  PF204: 'medium',
+  PF205: 'high',
+  PF206: 'critical',
+};
+
+export function isSeverity(value: string): value is Severity {
+  return (SEVERITIES as readonly string[]).includes(value);
+}
+
+export function severityOf(ruleId: string): Severity {
+  return RULE_SEVERITY[ruleId] ?? 'medium';
+}
+
+export function severityRank(severity: Severity): number {
+  return SEVERITIES.indexOf(severity);
+}
+
+export function shouldFail(findings: readonly Finding[], threshold: Severity): boolean {
+  const minimum = severityRank(threshold);
+  return findings.some(finding => severityRank(severityOf(finding.ruleId)) >= minimum);
+}
+
 export interface Site {
   file: string;
   start: number;

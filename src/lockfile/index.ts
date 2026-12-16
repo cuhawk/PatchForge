@@ -16,12 +16,18 @@ interface Entry {
   hasInstallScript?: boolean;
   requiresBuild?: boolean;
   link?: boolean;
+  scripts?: Record<string, string>;
   resolution?: { integrity?: string; tarball?: string; repo?: string; commit?: string; directory?: string };
   dependencies?: Record<string, string | { version?: string }>;
   devDependencies?: Entry['dependencies'];
   optionalDependencies?: Entry['dependencies'];
   peerDependencies?: Entry['dependencies'];
 }
+
+const LIFECYCLE_SCRIPT_KEYS = ['preinstall', 'install', 'postinstall', 'prepare'] as const;
+const DANGEROUS_LIFECYCLE_RE =
+  /(?:\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh|node)\b|\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b|\beval\b|\b(?:curl|wget|nc|ncat)\s+|\bnode\s+(?:-e|--eval)\s+[^;\n]*(?:eval|Function|fetch|http\.|https\.|base64))/i;
+const INSECURE_PROTOCOL_RE = /^(?:git\+http|git|http|ftp):\/\//i;
 
 function dependencies(entry: Entry) {
   return { ...entry.dependencies, ...entry.devDependencies, ...entry.optionalDependencies, ...entry.peerDependencies };
@@ -84,6 +90,32 @@ export function auditLockfile(path: string, policy: LockfilePolicy = {}): Findin
   indexTable(['packages']);
   if (npm && !data.packages) indexTable(['dependencies'], true);
 
+  function reportAt(entryPath: string[], name: string, version: string, ruleId: string, reason: string) {
+    const range = locations.get(JSON.stringify(entryPath));
+    const start = range?.[0] ?? 0;
+    const end = range?.[1] ?? Math.min(1, text.length);
+    const [line, column] = position(start);
+    const [endLine, endColumn] = position(end);
+    findings.push({
+      ruleId,
+      sink: { file, start, end, line, column, endLine, endColumn, message: name + '@' + version + ' ' + reason },
+      trace: [],
+      confidence: 0.95,
+      fingerprintContext: [entryPath, name, ruleId],
+    });
+  }
+
+  function inspectScripts(entryPath: string[], entry: Entry, name: string, version: string) {
+    if (!entry.scripts || typeof entry.scripts !== 'object') return;
+    for (const hookName of LIFECYCLE_SCRIPT_KEYS) {
+      const script = entry.scripts[hookName];
+      if (typeof script === 'string' && DANGEROUS_LIFECYCLE_RE.test(script)) {
+        reportAt(entryPath, name, version, 'PF206', `contains a dangerous ${hookName} lifecycle script`);
+        break;
+      }
+    }
+  }
+
   function inspect(path: string[], entry: Entry, name: string, version: string, direct: boolean,
                    snapshot?: Entry, aliases: readonly string[] = []) {
     const source = entry.resolved ?? entry.resolution?.tarball ?? entry.resolution?.repo ?? version;
@@ -92,15 +124,8 @@ export function auditLockfile(path: string, policy: LockfilePolicy = {}): Findin
     const git = !!entry.resolution?.repo || /^(?:git(?:\+[^:]+)?:|ssh:|github:|gitlab:|bitbucket:|git@)|\.git(?:[?#]|$)/i.test(source);
     const commit = entry.resolution?.commit ?? source.split('#')[1];
     const integrity = sha512(entry.integrity ?? entry.resolution?.integrity);
-    const range = locations.get(JSON.stringify(path));
-    const start = range?.[0] ?? 0;
-    const end = range?.[1] ?? Math.min(1, text.length);
-    const [line, column] = position(start);
-    const [endLine, endColumn] = position(end);
     function report(ruleId: string, reason: string) {
-      findings.push({ ruleId, sink: { file, start, end, line, column, endLine, endColumn,
-        message: name + '@' + version + ' ' + reason }, trace: [], confidence: 0.95,
-        fingerprintContext: [path, name] });
+      reportAt(path, name, version, ruleId, reason);
     }
 
     if (!git && !integrity) report('PF201', 'is missing a valid SHA-512 integrity digest');
@@ -108,6 +133,12 @@ export function auditLockfile(path: string, policy: LockfilePolicy = {}): Findin
       /^https?:\/\//i.test(source) && !integrity;
     if (unpinned) {
       report('PF202', 'uses a remote source without an immutable pin');
+    }
+
+    const urls = [entry.resolved, entry.resolution?.tarball, entry.resolution?.repo, source]
+      .filter((u): u is string => typeof u === 'string' && u.length > 0);
+    if (urls.some(u => INSECURE_PROTOCOL_RE.test(u))) {
+      report('PF205', 'uses an insecure non-HTTPS dependency protocol');
     }
 
     let host = 'registry.npmjs.org';
@@ -129,12 +160,14 @@ export function auditLockfile(path: string, policy: LockfilePolicy = {}): Findin
         !policy.reviewedLifecycle?.includes((entry.name ?? name) + '@' + version)) {
       report('PF204', 'has an unreviewed transitive install hook');
     }
+    inspectScripts(path, entry, entry.name ?? name, version);
   }
 
   if (npm && data.packages) {
     const direct = new Set<string>();
     for (const [workspace, entry] of Object.entries(data.packages)) {
       if (workspace.split('/').includes('node_modules')) continue;
+      inspectScripts(['packages', workspace], entry, entry.name ?? (workspace || 'root'), entry.version ?? '0.0.0');
       for (const name of Object.keys(dependencies(entry))) {
         const local = workspace ? workspace + '/node_modules/' + name : 'node_modules/' + name;
         direct.add(Object.hasOwn(data.packages, local) ? local : 'node_modules/' + name);
